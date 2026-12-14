@@ -25,8 +25,9 @@ function isAccountProblem(error: unknown): boolean {
 
 const MOD = 'api/import-recipe';
 
-// Worst case: a 10s blocked fetch, then the Claude web-fetch fallback (typically 10–20s)
-export const maxDuration = 90;
+// Worst case: a 10s blocked fetch, then the Claude web-fetch fallback (10–20s in testing).
+// 60s is the most this Vercel plan allows; 90 made the deployment fail.
+export const maxDuration = 60;
 const MODEL = process.env.ANTHROPIC_MODEL ?? ANTHROPIC_MODEL;
 const THIN_CONTENT_THRESHOLD = 500;
 const MAX_PAGE_BYTES = 3 * 1024 * 1024;
