@@ -1,14 +1,15 @@
 import { useState, useMemo, useEffect, useCallback } from "react";
-import { Recipe } from "../types/recipe";
+import type { RecipeSummary } from "../types/recipe";
+import { toRecipeSummary } from "../utils/recipeSummary";
 import { recipeApi } from "../services/api";
 import { logger } from "../utils/logger";
 import { tryCatchAsync } from "../utils/errorHandling";
 
 interface UseRecipesReturn {
-  allRecipes: Recipe[];
+  allRecipes: RecipeSummary[];
   isLoading: boolean;
   error: string | null;
-  filteredRecipes: Recipe[];
+  filteredRecipes: RecipeSummary[];
   searchTerm: string;
   setSearchTerm: (term: string) => void;
   selectedMainIngredient: string | null;
@@ -21,8 +22,8 @@ interface UseRecipesReturn {
  * @param initialRecipes - Server-rendered recipes. When provided, the hook starts
  *   populated and skips the initial client-side fetch.
  */
-export function useRecipes(initialRecipes?: Recipe[]): UseRecipesReturn {
-  const [allRecipes, setAllRecipes] = useState<Recipe[]>(initialRecipes ?? []);
+export function useRecipes(initialRecipes?: RecipeSummary[]): UseRecipesReturn {
+  const [allRecipes, setAllRecipes] = useState<RecipeSummary[]>(initialRecipes ?? []);
   const [isLoading, setIsLoading] = useState<boolean>(!initialRecipes);
   const [error, setError] = useState<string | null>(null);
   const [fetchAttempted, setFetchAttempted] = useState<boolean>(!!initialRecipes);
@@ -41,7 +42,7 @@ export function useRecipes(initialRecipes?: Recipe[]): UseRecipesReturn {
     setFetchAttempted(true);
 
     const [data, apiError] = await tryCatchAsync(
-      async () => await recipeApi.getAll(),
+      async () => (await recipeApi.getAll()).map(toRecipeSummary),
       "useRecipes",
       "Failed to load recipes"
     );

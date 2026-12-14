@@ -5,6 +5,7 @@ import "@testing-library/jest-dom";
 import RecipeDetailPage from "./RecipeDetailPage";
 import { Recipe } from "../types/recipe";
 import { recipeApi } from "../services/api";
+import { toRecipeSummary } from "../utils/recipeSummary";
 
 // Mocks
 vi.mock("next/navigation", () => ({
@@ -149,7 +150,7 @@ describe("RecipeDetailPage - Related Recipes", () => {
   };
 
   test("shows recipes sharing the same main ingredient, excluding the current recipe", async () => {
-    render(<RecipeDetailPage initialRecipe={sampleRecipe} relatedRecipes={[otherChickenRecipe]} />);
+    render(<RecipeDetailPage initialRecipe={sampleRecipe} relatedRecipes={[toRecipeSummary(otherChickenRecipe)]} />);
 
     expect(screen.getByText("Related Recipes")).toBeInTheDocument();
     expect(screen.getByText("Other Chicken Recipe")).toBeInTheDocument();

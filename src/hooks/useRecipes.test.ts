@@ -3,6 +3,7 @@ import { renderHook, waitFor, act } from '@testing-library/react';
 import { useRecipes } from './useRecipes';
 import { recipeApi } from '../services/api';
 import type { Recipe } from '../types/recipe';
+import { toRecipeSummary } from '../utils/recipeSummary';
 
 vi.mock('../services/api', () => ({
   recipeApi: { getAll: vi.fn() },
@@ -16,6 +17,8 @@ const sampleRecipes: Recipe[] = [
   { id: '1', title: 'Pasta', main: 'pasta', other: [], instructions: ['Boil water'] },
   { id: '2', title: 'Salad', main: 'lettuce', other: [], instructions: ['Chop lettuce'] },
 ];
+// The hook works with slim summaries (fetched recipes are converted)
+const summaries = sampleRecipes.map(toRecipeSummary);
 
 describe('useRecipes', () => {
   beforeEach(() => {
@@ -31,8 +34,8 @@ describe('useRecipes', () => {
   it('returns recipes after loading', async () => {
     const { result } = renderHook(() => useRecipes());
     await waitFor(() => expect(result.current.isLoading).toBe(false));
-    expect(result.current.allRecipes).toEqual(sampleRecipes);
-    expect(result.current.filteredRecipes).toEqual(sampleRecipes);
+    expect(result.current.allRecipes).toEqual(summaries);
+    expect(result.current.filteredRecipes).toEqual(summaries);
   });
 
   it('sets error and empty array when API fails', async () => {
@@ -55,7 +58,7 @@ describe('useRecipes', () => {
     act(() => {
       result.current.handleMainIngredientChange('pasta');
     });
-    expect(result.current.filteredRecipes).toEqual([sampleRecipes[0]]);
+    expect(result.current.filteredRecipes).toEqual([summaries[0]]);
   });
 
   it('clears filter when selectedMainIngredient is set to null', async () => {
@@ -63,7 +66,7 @@ describe('useRecipes', () => {
     await waitFor(() => expect(result.current.isLoading).toBe(false));
     act(() => { result.current.handleMainIngredientChange('pasta'); });
     act(() => { result.current.handleMainIngredientChange(null); });
-    expect(result.current.filteredRecipes).toEqual(sampleRecipes);
+    expect(result.current.filteredRecipes).toEqual(summaries);
   });
 
   it('filters by search term after debounce', async () => {
@@ -73,7 +76,7 @@ describe('useRecipes', () => {
       result.current.setSearchTerm('sal');
     });
     await waitFor(
-      () => expect(result.current.filteredRecipes).toEqual([sampleRecipes[1]]),
+      () => expect(result.current.filteredRecipes).toEqual([summaries[1]]),
       { timeout: 500 }
     );
   });
@@ -86,16 +89,16 @@ describe('useRecipes', () => {
     await act(async () => {
       await result.current.fetchRecipes();
     });
-    expect(result.current.allRecipes).toEqual(newRecipes);
+    expect(result.current.allRecipes).toEqual(newRecipes.map(toRecipeSummary));
   });
 
   it('adopts fresh server data when initialRecipes changes (pull-to-refresh)', () => {
     const { result, rerender } = renderHook(({ recipes }) => useRecipes(recipes), {
-      initialProps: { recipes: sampleRecipes.slice(0, 1) },
+      initialProps: { recipes: summaries.slice(0, 1) },
     });
     expect(result.current.allRecipes.map((r) => r.title)).toEqual(['Pasta']);
 
-    rerender({ recipes: sampleRecipes });
+    rerender({ recipes: summaries });
     expect(result.current.allRecipes.map((r) => r.title)).toEqual(['Pasta', 'Salad']);
     expect(recipeApi.getAll).not.toHaveBeenCalled();
   });

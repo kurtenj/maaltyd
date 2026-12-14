@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from "react";
 import NextLink from "next/link";
 import { useRouter } from "next/navigation";
-import { Recipe } from "../types/recipe";
+import type { Recipe, RecipeSummary } from "../types/recipe";
 import Button from "../components/Button";
 import RecipeForm from "../components/RecipeForm";
 import RecipeImagePlaceholder from "../components/RecipeImagePlaceholder";
@@ -166,7 +166,7 @@ const RecipeReadView: React.FC<RecipeReadViewProps> = ({ recipe, isGeneratingIma
 
 interface RecipeDetailPageProps {
   initialRecipe: Recipe;
-  relatedRecipes: Recipe[];
+  relatedRecipes: RecipeSummary[];
   /** True right after creation, while the photo is generated in the background */
   awaitingImage?: boolean;
 }

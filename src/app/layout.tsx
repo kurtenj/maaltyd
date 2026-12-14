@@ -5,6 +5,7 @@ import Header from '../components/Header';
 import Footer from '../components/Footer';
 import PageTransition from '../components/PageTransition';
 import SkeletonProvider from '../components/SkeletonProvider';
+import ServiceWorkerRegistrar from '../components/ServiceWorkerRegistrar';
 import './globals.css';
 
 const bricolage = Bricolage_Grotesque({
@@ -43,6 +44,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <ClerkProvider afterSignOutUrl="/">
       <html lang="en" className={bricolage.variable}>
         <body>
+          <ServiceWorkerRegistrar />
           <SkeletonProvider>
             <div className="min-h-screen flex flex-col bg-stone-100">
               <Header />

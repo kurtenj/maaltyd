@@ -26,7 +26,7 @@ npx vitest run src/components/Header.test.tsx
 ### Routes (`src/app/`)
 
 - `layout.tsx` — root layout: `ClerkProvider`, `next/font` Bricolage Grotesque (`--font-bricolage`), `Header` + `PageTransition` + `Footer`, site metadata.
-- `page.tsx` (`/`) — server component; loads recipes with `fetchAllRecipes()` and passes them to the `HomePage` view.
+- `page.tsx` (`/`) — server component; loads recipes with `fetchAllRecipes()` and passes **summaries** (`toRecipeSummary()` in `src/utils/recipeSummary.ts`: id, title, main, thumbnail, first 3 ingredient names) to the `HomePage` view — full recipes would be sent twice (HTML + RSC payload) for every recipe. `RecipeCard`, `useRecipes` and related-recipe cards all take `RecipeSummary`.
 - `recipe/[recipeId]/page.tsx` — server component; loads the recipe + related recipes, sets `generateMetadata` (title / Open Graph image) and calls `notFound()` for missing IDs.
 - `add-recipe/page.tsx` — renders the `AddRecipePage` view.
 - `error.tsx`, `not-found.tsx` — error boundary, 404. (No `loading.tsx` — see Skeletons below.)
@@ -105,6 +105,10 @@ Loading states use [Skullet](https://skullet.lochie.me/docs), which renders the 
 - Pages wrap their async data in `<SkeletonSuspense id=… skeleton={<View …sampleData />}>` (see `src/app/page.tsx`, `src/app/recipe/[recipeId]/page.tsx`). Sample data lives in `src/utils/sampleRecipes.ts`; sample ids are `sample-*` and `recordRecentRecipe` ignores them, since the skeleton's effects really run.
 - Don't wrap content whose *size* varies per visit in a remembered-shape `<Skeleton>` — a stale shape reserves space that then collapses. Render it on the server instead (as "Last Viewed" does via the cookie).
 - `id` makes Skullet remember the real shape for repeat visits. Add `?skullet-debug` to a URL to see whether reveals move the page.
+
+### Service worker (PWA)
+
+`public/sw.js` (plain JS, no build step) is registered by `ServiceWorkerRegistrar` in the root layout, production only, as `/sw.js?v=<NEXT_PUBLIC_BUILD_ID>` — each deploy installs a new worker, which drops pages cached by older builds. Pages: stale-while-revalidate, then it posts `maaltyd:page-updated` so the registrar calls `router.refresh()`. `/_next/static`: cache-first (shared across builds so open pages survive a deploy). Clerk `/npm/` scripts: stale-while-revalidate (the dev instance serves them `no-store`). Blob photos: cache-first, capped. Never cached: non-GET, `/api/*`, RSC requests (`RSC` header / `_rsc`), `?photo=generating` pages, Clerk's session API. `next.config.ts` serves `/sw.js` with `Cache-Control: no-cache`. Tests in `src/serviceWorker.test.ts` run the file in a `vm` sandbox. If it ever needs disabling, deploy a `sw.js` that calls `self.registration.unregister()`.
 
 ### Pull to refresh
 

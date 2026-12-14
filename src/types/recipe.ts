@@ -17,4 +17,16 @@ export interface Recipe {
   main: string;
   other: Ingredient[]; // Changed to array of Ingredient objects
   instructions: string[];
-} 
+}
+
+/** Slim recipe for cards and lists — see toRecipeSummary() in src/utils/recipeSummary.ts */
+export interface RecipeSummary {
+  id: string;
+  title: string;
+  main: string;
+  /** Card image: the thumbnail, or the full photo if no thumbnail exists */
+  thumbnailUrl: string | null;
+  /** First three ingredient names */
+  ingredientNames: string[];
+  hasMoreIngredients: boolean;
+}

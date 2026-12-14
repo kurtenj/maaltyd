@@ -1,3 +1,6 @@
 {
-  "next": true
+  "next": true,
+  "ignore": [
+    "public/sw.js"
+  ]
 }

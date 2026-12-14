@@ -9,10 +9,10 @@ import { readRecentRecipeIds } from '../utils/recentRecipes';
 
 import Button from '../components/Button';
 import Input from '../components/Input';
-import type { Recipe } from '../types/recipe';
+import type { RecipeSummary } from '../types/recipe';
 
 interface HomePageProps {
-  initialRecipes: Recipe[];
+  initialRecipes: RecipeSummary[];
   /** Recently viewed IDs, read from the cookie on the server so "Last Viewed" is right on first paint */
   initialRecentIds: string[];
 }

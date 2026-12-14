@@ -5,6 +5,7 @@ import RecipeDetailPage from '../../../views/RecipeDetailPage';
 import { fetchAllRecipes, fetchRecipeById } from '../../../utils/recipeFetcher';
 import { getRelatedRecipes } from '../../../utils/relatedRecipes';
 import { SAMPLE_RECIPE, SAMPLE_RELATED } from '../../../utils/sampleRecipes';
+import { toRecipeSummary } from '../../../utils/recipeSummary';
 
 export const dynamic = 'force-dynamic';
 
@@ -46,7 +47,7 @@ async function RecipeContent({ recipeId, awaitingImage }: { recipeId: string; aw
     <RecipeDetailPage
       key={recipe.id}
       initialRecipe={recipe}
-      relatedRecipes={relatedRecipes}
+      relatedRecipes={relatedRecipes.map(toRecipeSummary)}
       awaitingImage={awaitingImage && !recipe.imageUrl}
     />
   );
@@ -61,7 +62,7 @@ export default async function Page({ params, searchParams }: PageProps) {
       // Remember each recipe's real shape, so repeat visits get an exact skeleton
       id={`recipe-${recipeId}`}
       label="Loading recipe"
-      skeleton={<RecipeDetailPage initialRecipe={SAMPLE_RECIPE} relatedRecipes={SAMPLE_RELATED} />}
+      skeleton={<RecipeDetailPage initialRecipe={SAMPLE_RECIPE} relatedRecipes={SAMPLE_RELATED.map(toRecipeSummary)} />}
     >
       <RecipeContent recipeId={recipeId} awaitingImage={photo === 'generating'} />
     </SkeletonSuspense>

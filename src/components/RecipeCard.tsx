@@ -2,14 +2,14 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { Recipe } from "../types/recipe";
+import type { RecipeSummary } from "../types/recipe";
 import RecipeImagePlaceholder from "./RecipeImagePlaceholder";
 import { logger } from "../utils/logger";
 import { ROUTES } from "../utils/navigation";
 import { RECIPE_THUMBNAIL_SIZE } from "../utils/constants";
 
 interface RecipeCardProps {
-  recipe: Recipe;
+  recipe: RecipeSummary;
 }
 
 const RecipeCard: React.FC<RecipeCardProps> = React.memo(({ recipe }) => {
@@ -24,10 +24,10 @@ const RecipeCard: React.FC<RecipeCardProps> = React.memo(({ recipe }) => {
       <div className="flex h-full">
         {/* Image Section (Square) */}
         <div className="w-28 h-28 shrink-0">
-          {recipe.imageUrl && !imageLoadError ? (
+          {recipe.thumbnailUrl && !imageLoadError ? (
             <img
               // Thumbnail (~25KB) instead of the full photo; lazy so off-screen cards don't download yet
-              src={recipe.thumbnailUrl ?? recipe.imageUrl}
+              src={recipe.thumbnailUrl}
               {...RECIPE_THUMBNAIL_SIZE}
               loading="lazy"
               decoding="async"
@@ -36,7 +36,7 @@ const RecipeCard: React.FC<RecipeCardProps> = React.memo(({ recipe }) => {
               onError={() => {
                 logger.warn(
                   "RecipeCard",
-                  `Image failed to load: ${recipe.imageUrl}`
+                  `Image failed to load: ${recipe.thumbnailUrl}`
                 );
                 setImageLoadError(true);
               }}
@@ -56,11 +56,8 @@ const RecipeCard: React.FC<RecipeCardProps> = React.memo(({ recipe }) => {
           </h2>
           <p className="text-xs text-stone-500 capitalize truncate">
             {recipe.main},{" "}
-            {recipe.other
-              .slice(0, 3)
-              .map((ingredient) => ingredient.name)
-              .join(", ")}
-            {recipe.other.length > 3 ? "..." : ""}
+            {recipe.ingredientNames.join(", ")}
+            {recipe.hasMoreIngredients ? "..." : ""}
           </p>
         </div>
       </div>
