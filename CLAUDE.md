@@ -73,6 +73,8 @@ Server data access goes through `src/utils/recipeFetcher.ts`: `fetchAllRecipes()
 
 `src/app/api/import-recipe/route.ts` uses the Anthropic SDK with **structured outputs** (`client.messages.parse` + `zodOutputFormat`) — the response must match `ClaudeRecipeOutputSchema`, whose `unit` is an enum of `STANDARD_UNITS`; the stricter `ExtractedRecipeSchema` then validates the result. Default model is `ANTHROPIC_MODEL` in `src/utils/constants.ts` (`claude-haiku-5-5`, overridable via the `ANTHROPIC_MODEL` env var), at `effort: 'low'`. Haiku 5.5 thinks by default and thinking counts toward `max_tokens`, hence the 16000 cap. A `stop_reason: "refusal"` is mapped to a 422. The system prompt uses `cache_control: ephemeral`; usage (incl. cache reads) is logged per import. Never send `temperature`/`top_p`/`top_k` or an assistant prefill — both return 400 on this model.
 
+**Spending cap:** `src/utils/aiBudget.ts` computes each Claude response's real cost from its `usage` (per-model price table; unknown models are charged at the highest rate) and adds it to a per-month Redis counter (`ai-spend:anthropic:YYYY-MM`). Imports check `checkAiBudget()` before calling Claude and return 429 once the month reaches `ANTHROPIC_MONTHLY_BUDGET_USD` (default $2; `0` disables imports). Anthropic account problems (no credits, bad key) map to a 503 "temporarily unavailable" with a loud `ANTHROPIC ACCOUNT PROBLEM` log, not the generic retry message. Keep the Console balance prepaid with auto-reload off for a hard ceiling.
+
 URL fetching goes through `safeFetchText` (`src/utils/safeFetch.ts`): http(s) on default ports only, DNS-resolves and rejects private/loopback/link-local addresses, re-validates every redirect hop, caps bodies at 3 MB. Imports are rate-limited to 10/hour per user (`@upstash/ratelimit`, prefix `ratelimit:import`).
 
 The content pipeline tries three sources in order: (1) `findRecipeJsonLd()` scans `<script type="application/ld+json">` tags for a `@type: "Recipe"` node (direct or inside `@graph`); (2) `@mozilla/readability` text extraction; (3) raw HTML tag-stripping. Claude always runs regardless of source — its role is adaptation (flatten ingredient groups, simplify techniques, consolidate steps), not just extraction. `main` and `imageUrl` are intentionally omitted from Claude's output.
@@ -136,6 +138,7 @@ Required in `.env.local` for local development:
 - `CLERK_SECRET_KEY` — Clerk (backend JWT verification)
 - `ANTHROPIC_API_KEY` — Anthropic API (URL import feature)
 - `ANTHROPIC_MODEL` — (optional) override the default Claude model
+- `ANTHROPIC_MONTHLY_BUDGET_USD` — (optional) monthly Claude spending cap, default 2
 - `OPENAI_API_KEY` — OpenAI (recipe photo generation)
 - `OPENAI_IMAGE_MODEL` — (optional) override the image model
 - `BLOB_READ_WRITE_TOKEN` — Vercel Blob (generated photo storage)

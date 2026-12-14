@@ -11,6 +11,16 @@ import { IngredientSchema } from '../../../utils/apiSchemas';
 import { Ratelimit } from '@upstash/ratelimit';
 import { redis } from '../../../utils/redisClient';
 import { safeFetchText, UnsafeUrlError, ResponseTooLargeError, HttpStatusError } from '../../../utils/safeFetch';
+import { checkAiBudget, recordAiSpend, budgetResetDate } from '../../../utils/aiBudget';
+
+/** Anthropic account problems (no credits, bad key, no access): not the user's or the site's fault */
+function isAccountProblem(error: unknown): boolean {
+  return (
+    error instanceof Anthropic.AuthenticationError ||
+    error instanceof Anthropic.PermissionDeniedError ||
+    (error instanceof Anthropic.BadRequestError && /credit balance/i.test(error.message))
+  );
+}
 
 const MOD = 'api/import-recipe';
 const MODEL = process.env.ANTHROPIC_MODEL ?? ANTHROPIC_MODEL;
@@ -225,12 +235,23 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   serverLogger.log(MOD, `Extracted ${pageContent.length} chars via ${contentSource}`);
 
+  // Monthly spending cap — checked before calling Claude
+  const budget = await checkAiBudget();
+  if (!budget.allowed) {
+    serverLogger.warn(MOD, `monthly AI budget reached: ${budget.spentUsd.toFixed(4)} of ${budget.budgetUsd}`);
+    const resets = budgetResetDate().toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' });
+    return NextResponse.json(
+      { message: `This month's recipe import budget has been used up. Imports resume on ${resets}.` },
+      { status: 429 }
+    );
+  }
+
   // Call Claude
   let output: z.infer<typeof ClaudeRecipeOutputSchema>;
   try {
     const response = await getClient().messages.parse({
       model: MODEL,
-      max_tokens: 16000, // leaves room for adaptive thinking before the JSON answer
+      max_tokens: 8000, // room for low-effort thinking plus the JSON (typical: ~700 tokens)
       system: [{ type: 'text', text: SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }],
       output_config: {
         effort: 'low',
@@ -239,6 +260,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       messages: [{ role: 'user', content: pageContent }],
     });
 
+    await recordAiSpend(MODEL, response.usage, MOD);
     serverLogger.log(MOD, 'Claude usage:', {
       stop_reason: response.stop_reason,
       input: response.usage.input_tokens,
@@ -259,6 +281,14 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
     output = response.parsed_output;
   } catch (error) {
+    if (isAccountProblem(error)) {
+      // e.g. "credit balance is too low" — log loudly; retrying won't help
+      serverLogger.error(MOD, 'ANTHROPIC ACCOUNT PROBLEM — imports are down until fixed:', error);
+      return NextResponse.json(
+        { message: 'Recipe import is temporarily unavailable. Please try again later.' },
+        { status: 503 }
+      );
+    }
     serverLogger.error(MOD, 'Claude API error:', error);
     return NextResponse.json({ message: 'Recipe extraction failed — please try again.' }, { status: 500 });
   }
