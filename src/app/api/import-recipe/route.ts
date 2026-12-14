@@ -12,6 +12,7 @@ import { Ratelimit } from '@upstash/ratelimit';
 import { redis } from '../../../utils/redisClient';
 import { safeFetchText, UnsafeUrlError, ResponseTooLargeError, HttpStatusError } from '../../../utils/safeFetch';
 import { checkAiBudget, recordAiSpend, budgetResetDate } from '../../../utils/aiBudget';
+import { importRecipeFromWeb } from '../../../utils/importRecipeFromWeb';
 
 /** Anthropic account problems (no credits, bad key, no access): not the user's or the site's fault */
 function isAccountProblem(error: unknown): boolean {
@@ -23,6 +24,9 @@ function isAccountProblem(error: unknown): boolean {
 }
 
 const MOD = 'api/import-recipe';
+
+// Worst case: a 10s blocked fetch, then the Claude web-fetch fallback (typically 10–20s)
+export const maxDuration = 90;
 const MODEL = process.env.ANTHROPIC_MODEL ?? ANTHROPIC_MODEL;
 const THIN_CONTENT_THRESHOLD = 500;
 const MAX_PAGE_BYTES = 3 * 1024 * 1024;
@@ -121,6 +125,150 @@ function getHttpErrorMessage(status: number): string {
   return `The page couldn't be loaded (error ${status}). Check the URL and try again.`;
 }
 
+type DirectResult =
+  | { ok: true; recipe: z.infer<typeof ExtractedRecipeSchema> }
+  /** fallback: true when Claude reading the page itself might still succeed */
+  | { ok: false; fallback: boolean; status: number; message: string; reason: string };
+
+/**
+ * Step 1: fetch the page ourselves, pull out its recipe data (JSON-LD → Readability → raw
+ * text), and have Claude adapt it. Fast (~3s) and ~0.1¢ — but many sites block datacenter
+ * fetches, which is what the web-fetch fallback in POST is for.
+ */
+async function importDirectly(url: string): Promise<DirectResult> {
+  serverLogger.log(MOD, `Fetching URL: ${url}`);
+
+  let html: string;
+  try {
+    html = await safeFetchText(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36' },
+      timeoutMs: 10_000,
+      maxBytes: MAX_PAGE_BYTES,
+    });
+  } catch (error) {
+    serverLogger.error(MOD, 'Fetch error:', error);
+    if (error instanceof UnsafeUrlError) {
+      // Never retried elsewhere: private/internal addresses are refused outright
+      return {
+        ok: false,
+        fallback: false,
+        status: 400,
+        reason: 'unsafe-url',
+        message: "That address can't be imported. Use a public recipe page URL (e.g. https://example.com/recipe).",
+      };
+    }
+    if (error instanceof HttpStatusError) {
+      return { ok: false, fallback: true, status: 422, reason: `http-${error.status}`, message: getHttpErrorMessage(error.status) };
+    }
+    if (error instanceof ResponseTooLargeError) {
+      return { ok: false, fallback: true, status: 422, reason: 'too-large', message: 'That page is too large to import. Try a print-friendly version of the recipe.' };
+    }
+    const isTimeout = error instanceof Error && error.name === 'TimeoutError';
+    return {
+      ok: false,
+      fallback: true,
+      status: 422,
+      reason: isTimeout ? 'timeout' : 'unreachable',
+      message: isTimeout
+        ? 'The request timed out. The site may be slow — try again, or try a different URL.'
+        : "Couldn't reach that address. Check the URL and try again.",
+    };
+  }
+
+  // Build page content for Claude: prefer structured JSON-LD, fall back to Readability
+  let pageContent: string;
+  let contentSource: 'json-ld' | 'readability' | 'raw';
+  try {
+    const dom = new JSDOM(html, { url });
+    const jsonLd = findRecipeJsonLd(dom.window.document);
+    if (jsonLd) {
+      pageContent = jsonLd;
+      contentSource = 'json-ld';
+    } else {
+      const reader = new Readability(dom.window.document);
+      const article = reader.parse();
+      const text = article?.textContent?.trim() ?? '';
+      if (text) {
+        pageContent = text.substring(0, 15000);
+        contentSource = 'readability';
+      } else {
+        pageContent = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().substring(0, 15000);
+        contentSource = 'raw';
+      }
+    }
+  } catch (error) {
+    serverLogger.error(MOD, 'Content extraction error:', error);
+    pageContent = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().substring(0, 15000);
+    contentSource = 'raw';
+  }
+
+  if (pageContent.length < THIN_CONTENT_THRESHOLD) {
+    return {
+      ok: false,
+      fallback: true,
+      status: 422,
+      reason: 'thin-content',
+      message: "This page's content couldn't be read — it may require JavaScript to load. Try a print-friendly version of the recipe.",
+    };
+  }
+
+  serverLogger.log(MOD, `Extracted ${pageContent.length} chars via ${contentSource}`);
+
+  // Account problems and unexpected API errors throw; POST handles them
+  const response = await getClient().messages.parse({
+    model: MODEL,
+    max_tokens: 8000, // room for low-effort thinking plus the JSON (typical: ~700 tokens)
+    system: [{ type: 'text', text: SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }],
+    output_config: {
+      effort: 'low',
+      format: zodOutputFormat(ClaudeRecipeOutputSchema),
+    },
+    messages: [{ role: 'user', content: pageContent }],
+  });
+
+  await recordAiSpend(MODEL, response.usage, MOD);
+
+  if (response.stop_reason === 'refusal') {
+    return { ok: false, fallback: false, status: 422, reason: 'refusal', message: "This page couldn't be processed. Try a different recipe URL." };
+  }
+  const output = response.parsed_output;
+  if (!output || !output.has_recipe) {
+    // Often a teaser, paywall, or a page that builds the recipe with JavaScript
+    return {
+      ok: false,
+      fallback: true,
+      status: 422,
+      reason: output ? 'no-recipe' : `no-output-${response.stop_reason}`,
+      message: "No recipe was found on that page. Make sure you're linking directly to a recipe, not a search result or category page.",
+    };
+  }
+
+  const { has_recipe: _hasRecipe, ...recipeFields } = output;
+  const parsed = ExtractedRecipeSchema.safeParse(recipeFields);
+  if (!parsed.success) {
+    serverLogger.error(MOD, 'Schema validation failed:', z.flattenError(parsed.error));
+    return { ok: false, fallback: true, status: 422, reason: 'invalid', message: 'The extracted recipe data was incomplete. Try a different URL.' };
+  }
+  return { ok: true, recipe: parsed.data };
+}
+
+const hostOf = (u: string) => {
+  try {
+    return new URL(u).hostname.replace(/^www\./, '');
+  } catch {
+    return u;
+  }
+};
+
+function budgetExhaustedResponse(spentUsd: number, budgetUsd: number): NextResponse {
+  serverLogger.warn(MOD, `monthly AI budget reached: $${spentUsd.toFixed(4)} of $${budgetUsd}`);
+  const resets = budgetResetDate().toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' });
+  return NextResponse.json(
+    { message: `This month's recipe import budget has been used up. Imports resume on ${resets}.` },
+    { status: 429 }
+  );
+}
+
 export async function POST(request: Request): Promise<NextResponse> {
   serverLogger.log(MOD, 'POST request received');
 
@@ -163,123 +311,47 @@ export async function POST(request: Request): Promise<NextResponse> {
     );
   }
 
-  serverLogger.log(MOD, `Fetching URL: ${url}`);
-
-  let html: string;
-  try {
-    html = await safeFetchText(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36' },
-      timeoutMs: 10_000,
-      maxBytes: MAX_PAGE_BYTES,
-    });
-  } catch (error) {
-    serverLogger.error(MOD, 'Fetch error:', error);
-    if (error instanceof HttpStatusError) {
-      return NextResponse.json({ message: getHttpErrorMessage(error.status) }, { status: 422 });
-    }
-    if (error instanceof UnsafeUrlError) {
-      return NextResponse.json(
-        { message: "That address can't be imported. Use a public recipe page URL (e.g. https://example.com/recipe)." },
-        { status: 400 }
-      );
-    }
-    if (error instanceof ResponseTooLargeError) {
-      return NextResponse.json(
-        { message: 'That page is too large to import. Try a print-friendly version of the recipe.' },
-        { status: 422 }
-      );
-    }
-    const isTimeout = error instanceof Error && error.name === 'TimeoutError';
-    const message = isTimeout
-      ? 'The request timed out. The site may be slow — try again, or try a different URL.'
-      : "Couldn't reach that address. Check the URL and try again.";
-    return NextResponse.json({ message }, { status: 422 });
-  }
-
-  // Build page content for Claude: prefer structured JSON-LD, fall back to Readability
-  let pageContent: string;
-  let contentSource: 'json-ld' | 'readability' | 'raw';
-  try {
-    const dom = new JSDOM(html, { url });
-    const jsonLd = findRecipeJsonLd(dom.window.document);
-    if (jsonLd) {
-      pageContent = jsonLd;
-      contentSource = 'json-ld';
-    } else {
-      const reader = new Readability(dom.window.document);
-      const article = reader.parse();
-      const text = article?.textContent?.trim() ?? '';
-      if (text) {
-        pageContent = text.substring(0, 15000);
-        contentSource = 'readability';
-      } else {
-        pageContent = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().substring(0, 15000);
-        contentSource = 'raw';
-      }
-    }
-  } catch (error) {
-    serverLogger.error(MOD, 'Content extraction error:', error);
-    pageContent = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().substring(0, 15000);
-    contentSource = 'raw';
-  }
-
-  if (pageContent.length < THIN_CONTENT_THRESHOLD) {
-    return NextResponse.json(
-      {
-        message:
-          "This page's content couldn't be read — it may require JavaScript to load. Try a print-friendly version of the recipe.",
-      },
-      { status: 422 }
-    );
-  }
-
-  serverLogger.log(MOD, `Extracted ${pageContent.length} chars via ${contentSource}`);
-
-  // Monthly spending cap — checked before calling Claude
+  // Monthly spending cap — checked before any Claude call
   const budget = await checkAiBudget();
-  if (!budget.allowed) {
-    serverLogger.warn(MOD, `monthly AI budget reached: ${budget.spentUsd.toFixed(4)} of ${budget.budgetUsd}`);
-    const resets = budgetResetDate().toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' });
-    return NextResponse.json(
-      { message: `This month's recipe import budget has been used up. Imports resume on ${resets}.` },
-      { status: 429 }
-    );
-  }
+  if (!budget.allowed) return budgetExhaustedResponse(budget.spentUsd, budget.budgetUsd);
 
-  // Call Claude
-  let output: z.infer<typeof ClaudeRecipeOutputSchema>;
   try {
-    const response = await getClient().messages.parse({
-      model: MODEL,
-      max_tokens: 8000, // room for low-effort thinking plus the JSON (typical: ~700 tokens)
-      system: [{ type: 'text', text: SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }],
-      output_config: {
-        effort: 'low',
-        format: zodOutputFormat(ClaudeRecipeOutputSchema),
-      },
-      messages: [{ role: 'user', content: pageContent }],
-    });
-
-    await recordAiSpend(MODEL, response.usage, MOD);
-    serverLogger.log(MOD, 'Claude usage:', {
-      stop_reason: response.stop_reason,
-      input: response.usage.input_tokens,
-      output: response.usage.output_tokens,
-      cache_read: response.usage.cache_read_input_tokens,
-      cache_write: response.usage.cache_creation_input_tokens,
-    });
-
-    if (response.stop_reason === 'refusal') {
-      return NextResponse.json(
-        { message: "This page couldn't be processed. Try a different recipe URL." },
-        { status: 422 }
-      );
+    // Step 1: read the page ourselves (fast, cheap, accurate when the site allows it)
+    const direct = await importDirectly(url);
+    if (direct.ok) {
+      serverLogger.log(MOD, `Imported directly: ${direct.recipe.title}`);
+      return NextResponse.json({ ...direct.recipe, main: '' });
     }
-    if (!response.parsed_output) {
-      serverLogger.error(MOD, `No parsed output (stop_reason: ${response.stop_reason})`);
-      return NextResponse.json({ message: 'Recipe extraction failed — please try again.' }, { status: 500 });
+    if (!direct.fallback) {
+      return NextResponse.json({ message: direct.message }, { status: direct.status });
     }
-    output = response.parsed_output;
+
+    // Step 2: let Claude read the page itself (Anthropic's fetcher), searching for another
+    // copy only if that fails too. Slower (~10–20s) and ~0.5–1¢, so only when step 1 failed.
+    serverLogger.log(MOD, `Direct import failed (${direct.reason}); falling back to Claude web fetch`);
+    const afterDirect = await checkAiBudget();
+    if (!afterDirect.allowed) return budgetExhaustedResponse(afterDirect.spentUsd, afterDirect.budgetUsd);
+
+    const web = await importRecipeFromWeb(url, { allowSearch: true, model: MODEL });
+    serverLogger.log(MOD, 'Fallback result:', { ok: web.ok, ...(web.ok ? { foundVia: web.foundVia, sourceUrl: web.sourceUrl } : { reason: web.reason }), usage: web.usage });
+
+    if (!web.ok) {
+      if (web.reason === 'refusal') {
+        return NextResponse.json({ message: "This page couldn't be processed. Try a different recipe URL." }, { status: 422 });
+      }
+      // Both paths failed: the first path's message says why the page itself couldn't be read
+      return NextResponse.json({ message: direct.message }, { status: direct.status });
+    }
+
+    const sourceHost = hostOf(web.sourceUrl);
+    const fromDifferentSite = sourceHost !== hostOf(url);
+    serverLogger.log(MOD, `Imported via fallback: ${web.recipe.title} (from ${sourceHost})`);
+    return NextResponse.json({
+      ...web.recipe,
+      main: '',
+      // Lets the review screen say where a copy came from when it isn't the pasted site
+      ...(fromDifferentSite ? { importedFrom: { url: web.sourceUrl, host: sourceHost } } : {}),
+    });
   } catch (error) {
     if (isAccountProblem(error)) {
       // e.g. "credit balance is too low" — log loudly; retrying won't help
@@ -292,27 +364,4 @@ export async function POST(request: Request): Promise<NextResponse> {
     serverLogger.error(MOD, 'Claude API error:', error);
     return NextResponse.json({ message: 'Recipe extraction failed — please try again.' }, { status: 500 });
   }
-
-  if (!output.has_recipe) {
-    return NextResponse.json(
-      {
-        message:
-          "No recipe was found on that page. Make sure you're linking directly to a recipe, not a search result or category page.",
-      },
-      { status: 422 }
-    );
-  }
-
-  const { has_recipe: _hasRecipe, ...recipeFields } = output;
-  const parsed = ExtractedRecipeSchema.safeParse(recipeFields);
-  if (!parsed.success) {
-    serverLogger.error(MOD, 'Schema validation failed:', z.flattenError(parsed.error));
-    return NextResponse.json(
-      { message: 'The extracted recipe data was incomplete. Try a different URL.' },
-      { status: 422 }
-    );
-  }
-
-  serverLogger.log(MOD, `Successfully extracted recipe: ${parsed.data.title}`);
-  return NextResponse.json({ ...parsed.data, main: '' });
 }

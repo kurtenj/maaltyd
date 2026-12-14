@@ -1,4 +1,4 @@
-import { Recipe } from '../types/recipe';
+import type { Recipe, ImportedRecipe } from '../types/recipe';
 
 
 /**
@@ -121,7 +121,7 @@ export const recipeApi = {
   /**
    * Import recipe from URL using AI extraction
    */
-  async importFromUrl(url: string, getToken: (() => Promise<string | null>) | null): Promise<Omit<Recipe, 'id'>> {
+  async importFromUrl(url: string, getToken: (() => Promise<string | null>) | null): Promise<ImportedRecipe> {
     const token = getToken ? await getToken() : null;
     const response = await fetch('/api/import-recipe', {
       ...NO_CACHE_OPTIONS,
@@ -132,7 +132,7 @@ export const recipeApi = {
       },
       body: JSON.stringify({ url }),
     });
-    return handleApiResponse<Omit<Recipe, 'id'>>(response);
+    return handleApiResponse<ImportedRecipe>(response);
   },
 
   /**

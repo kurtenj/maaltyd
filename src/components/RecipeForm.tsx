@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { Recipe, Ingredient } from "../types/recipe";
+import type { Recipe, Ingredient, ImportedRecipe } from "../types/recipe";
 import Button from "./Button";
 import Input from "./Input";
 import { Trash2, Sparkles } from "lucide-react";
@@ -19,7 +19,7 @@ interface RecipeFormProps {
   /** Form id for external submit button association */
   formId?: string;
   /** Callback to import a recipe from a URL. When provided, the URL import field is shown. */
-  onImportUrl?: (url: string) => Promise<Omit<Recipe, "id">>;
+  onImportUrl?: (url: string) => Promise<ImportedRecipe>;
   /** Generates and saves a new photo, resolving to its URL. When provided, a regenerate button is shown. */
   onRegenerateImage?: () => Promise<{ imageUrl: string; thumbnailUrl: string }>;
 }
@@ -41,6 +41,8 @@ const RecipeForm: React.FC<RecipeFormProps> = ({
   const [isImporting, setIsImporting] = useState(false);
   const [hasImported, setHasImported] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
+  /** Host the recipe actually came from, when it isn't the site that was pasted */
+  const [importedFromHost, setImportedFromHost] = useState<string | null>(null);
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
 
@@ -53,9 +55,11 @@ const RecipeForm: React.FC<RecipeFormProps> = ({
     if (!onImportUrl || !importUrl.trim()) return;
     setIsImporting(true);
     setImportError(null);
+    setImportedFromHost(null);
     try {
-      const imported = await onImportUrl(importUrl.trim());
+      const { importedFrom, ...imported } = await onImportUrl(importUrl.trim());
       setRecipe({ ...imported, id: recipe.id });
+      setImportedFromHost(importedFrom?.host ?? null);
       setHasImported(true);
     } catch (err) {
       setImportError(
@@ -187,6 +191,11 @@ const RecipeForm: React.FC<RecipeFormProps> = ({
           </div>
           {importError && (
             <p className="mt-1 text-xs text-red-600">{importError}</p>
+          )}
+          {importedFromHost && (
+            <p className="mt-1 text-xs text-amber-700" role="status">
+              That page couldn&apos;t be read directly, so this version came from {importedFromHost}. Check it before saving.
+            </p>
           )}
         </div>
       )}

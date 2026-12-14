@@ -120,4 +120,32 @@ describe('RecipeForm', () => {
     fireEvent.click(screen.getByText('Generate new photo'));
     expect(await screen.findByText('Rate limited')).toBeInTheDocument();
   });
+
+  it('says where an imported recipe came from when it is not the pasted site', async () => {
+    const onImportUrl = vi.fn().mockResolvedValue({
+      title: 'Cowboy Soup',
+      main: '',
+      other: [{ name: 'beef', quantity: 1, unit: 'lb' }],
+      instructions: ['Cook it.'],
+      importedFrom: { url: 'https://othersite.com/soup', host: 'othersite.com' },
+    });
+    renderForm({ onImportUrl });
+
+    fireEvent.change(screen.getByPlaceholderText('https://example.com/recipe'), {
+      target: { value: 'https://www.allrecipes.com/soup' },
+    });
+    fireEvent.click(screen.getByLabelText('Import recipe'));
+
+    expect(await screen.findByDisplayValue('Cowboy Soup')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(/came from othersite\.com.*Check it before saving/);
+  });
+
+  it('shows no source notice for a normal import', async () => {
+    const onImportUrl = vi.fn().mockResolvedValue({ title: 'Soup', main: '', other: [], instructions: ['x'] });
+    renderForm({ onImportUrl });
+    fireEvent.change(screen.getByPlaceholderText('https://example.com/recipe'), { target: { value: 'https://a.com/b' } });
+    fireEvent.click(screen.getByLabelText('Import recipe'));
+    expect(await screen.findByDisplayValue('Soup')).toBeInTheDocument();
+    expect(screen.queryByText(/came from/)).not.toBeInTheDocument();
+  });
 });

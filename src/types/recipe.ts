@@ -30,3 +30,9 @@ export interface RecipeSummary {
   ingredientNames: string[];
   hasMoreIngredients: boolean;
 }
+
+/** What the URL import returns for the user to review before saving */
+export type ImportedRecipe = Omit<Recipe, 'id'> & {
+  /** Set when the page couldn't be read and the recipe came from a different site */
+  importedFrom?: { url: string; host: string };
+};
